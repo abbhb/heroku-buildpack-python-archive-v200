@@ -1,4 +1,4 @@
-FROM docker-bkrepo.cwoa.net/ye0030/cw-docker/abbhb/heroku:18
+FROM docker-bkrepo.cwoa.net/ye0030/cw-docker/abbhb/heroku:18-build.1
 
 ENV WORKSPACE_DIR="/app/builds" \
     S3_BUCKET="heroku-buildpack-python" \

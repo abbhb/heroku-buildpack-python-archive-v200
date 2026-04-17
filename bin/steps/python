@@ -87,6 +87,7 @@ if curl --output /dev/null --silent --head --fail "$VENDORED_PYTHON"; then
     fi
   fi
 else
+  puts-warn "check if runtime exists failed for $VENDORED_PYTHON"
   puts-warn "Requested runtime ($PYTHON_VERSION) is not available for stack ($STACK) and architecture ($RUNTIME_ARCH)."
   puts-warn "Aborting.  More info: https://devcenter.heroku.com/articles/python-support"
   exit 1
@@ -140,11 +141,44 @@ else
   # Prepare destination directory.
   mkdir -p .heroku/python
 
-  if ! curl "${VENDORED_PYTHON}" -s | tar zxv -C .heroku/python &> /dev/null; then
-    puts-warn "Requested runtime ($PYTHON_VERSION) is not available for stack ($STACK) and architecture ($RUNTIME_ARCH)."
-    puts-warn "Aborting.  More info: https://devcenter.heroku.com/articles/python-support"
+  if ! runtime_archive=$(mktemp "${TMPDIR:-/tmp}/python-runtime.XXXXXX.tar.gz"); then
+    puts-warn "Failed to create a temporary file for ${VENDORED_PYTHON}"
     exit 1
   fi
+
+  curl_retry_args=(--retry 3 --retry-delay 1)
+  if curl --help all 2>/dev/null | grep -q -- '--retry-all-errors'; then
+    curl_retry_args+=(--retry-all-errors)
+  fi
+
+  if ! curl -fSsL "${curl_retry_args[@]}" "${VENDORED_PYTHON}" -o "$runtime_archive"; then
+    puts-warn "Failed to download ${VENDORED_PYTHON}"
+    puts-warn "Requested runtime ($PYTHON_VERSION) is not available for stack ($STACK) and architecture ($RUNTIME_ARCH)."
+    puts-warn "Aborting.  More info: https://devcenter.heroku.com/articles/python-support"
+    rm -f "$runtime_archive"
+    exit 1
+  fi
+
+  runtime_archive_size=$(wc -c < "$runtime_archive" | tr -d '[:space:]')
+
+  if ! gzip -t "$runtime_archive"; then
+    puts-warn "Downloaded runtime archive is incomplete or corrupted: ${VENDORED_PYTHON}"
+    puts-warn "Downloaded file size: ${runtime_archive_size} bytes"
+    puts-warn "The download may have been truncated by the network, proxy, or artifact server."
+    rm -f "$runtime_archive"
+    exit 1
+  fi
+
+  if ! tar zxf "$runtime_archive" -C .heroku/python; then
+    puts-warn "Failed to extract ${VENDORED_PYTHON} into .heroku/python"
+    puts-warn "Downloaded file size: ${runtime_archive_size} bytes"
+    puts-warn "Requested runtime ($PYTHON_VERSION) could not be unpacked for stack ($STACK) and architecture ($RUNTIME_ARCH)."
+    puts-warn "Aborting.  More info: https://devcenter.heroku.com/articles/python-support"
+    rm -f "$runtime_archive"
+    exit 1
+  fi
+
+  rm -f "$runtime_archive"
 
   # Record for future reference.
   echo "$RUNTIME_ARCH" > .heroku/python-architecture
@@ -187,7 +221,7 @@ PIP_WHEEL_FILENAME="pip-${PIP_VERSION}-py2.py3-none-any.whl"
 PIP_WHEEL_URL="${S3_BASE_URL}/common/${PIP_WHEEL_FILENAME}"
 PIP_WHEEL="${TMPDIR:-/tmp}/${PIP_WHEEL_FILENAME}"
 
-if ! curl -sSf "${PIP_WHEEL_URL}" -o "$PIP_WHEEL"; then
+if ! curl -fSsL "${curl_retry_args[@]}" "${PIP_WHEEL_URL}" -o "$PIP_WHEEL"; then
   mcount "failure.python.download-pip"
   puts-warn "Failed to download pip"
   exit 1
@@ -195,5 +229,8 @@ fi
 
 /app/.heroku/python/bin/python "${PIP_WHEEL}/pip" install --quiet --disable-pip-version-check --no-cache \
   "${PIP_WHEEL}" "setuptools==${SETUPTOOLS_VERSION}" "wheel==${WHEEL_VERSION}"
+
+rm -f "$PIP_WHEEL"
+rm -rf "$PIP_WHEEL_DIR"
 
 hash -r
